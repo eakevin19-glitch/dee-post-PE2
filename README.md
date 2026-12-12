@@ -1,31 +1,62 @@
-# KEVIN OFFICIAL Social Media Scheduler Pro
+# KEVIN OFFICIAL – SOCIAL MEDIA SCHEDULER PRO
 
-## Run on Windows
-1. Install Node.js 20 or newer: https://nodejs.org/
-2. Extract this ZIP.
-3. Double-click INSTALL.bat.
-4. Edit .env. Set ADMIN_PASSWORD and SESSION_SECRET.
-5. Generate a 32-byte encryption key with:
-   `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`
-   Put the result in TOKEN_ENCRYPTION_KEY.
-6. Add META_APP_ID and META_APP_SECRET from your Meta Developer app.
-7. Double-click START.bat and open http://localhost:5000.
+Responsive social publishing workspace. Facebook Page publishing is implemented through Meta Graph API; other platform cards are marked as not connected until their official integrations are configured.
 
-## Facebook connection
-Create/configure a Meta app at https://developers.facebook.com/, enable Facebook Login, and register this exact local OAuth callback:
-http://localhost:5000/api/facebook/callback
+## Requirements
+- Node.js 20+
+- Windows 10/11, macOS or Linux
+- A Meta Developer app and Facebook user with permission to create content on the target Page (only needed for real Facebook publishing)
 
-This starter requests pages_show_list, pages_read_engagement and pages_manage_posts. Meta approval, app review, business verification and Page access depend on Meta's current requirements. Update META_GRAPH_VERSION to a currently supported version before production.
+## Windows quick start
+1. Extract the ZIP into a writable folder.
+2. Install Node.js 20 or newer: https://nodejs.org/
+3. Double-click `INSTALL.bat`.
+4. Open `.env` in Notepad.
+5. Set `ADMIN_PASSWORD` to your private password. Username defaults to `deeden`.
+6. Generate secrets:
+   - Session secret: `node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"`
+   - Token key: `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`
+   Paste the first into `SESSION_SECRET`, the second into `TOKEN_ENCRYPTION_KEY`.
+7. Double-click `START.bat`.
+8. Open http://localhost:5000
 
-## Included
-- Responsive dark-purple dashboard
-- Server-side login session stored in SQLite
-- Facebook OAuth and Page list
-- Encrypted Page access tokens
-- Image/video uploads
-- Text, photo and video Page publishing requests
-- Drafts and scheduled publishing
-- Publishing result history
+For local use the app serves the compiled React client through Express after build. During development, use `npm run dev` and open http://localhost:5173.
 
-## Important limitations
-Only Facebook Page publishing is implemented. Instagram, TikTok, YouTube, LinkedIn and X are interface placeholders, not connected integrations. Scheduled jobs run while this server process is online. This starter uses a local JSON data store and local file uploads; for public production use HTTPS, a durable database/queue, backups, monitoring and a process manager. Verify current Meta API versions, permissions and supported publishing formats before deployment.
+## Meta setup
+1. Create an app at https://developers.facebook.com/.
+2. Add Facebook Login and configure the valid OAuth redirect URI to exactly match `META_REDIRECT_URI`.
+3. Set `META_APP_ID` and `META_APP_SECRET` in `.env`.
+4. In Meta App settings, add your app domains and valid OAuth redirect URI. For public production, use HTTPS and your real domain.
+5. Request the Page permissions needed for Page discovery and publishing: `pages_show_list`, `pages_read_engagement`, and `pages_manage_posts`.
+6. The Facebook user must have the Page task that allows creating content (for example, CREATE_CONTENT).
+7. App mode, roles, App Review, business verification and Advanced Access requirements are controlled by Meta and can vary by app/account. Complete the current review requirements in Meta Developer Dashboard before serving users outside app roles.
+
+The app uses the official Graph API OAuth and Page endpoints. It never fabricates success: a post is marked published only after Meta returns a successful post identifier. API errors are stored and shown.
+
+## Features
+- Dashboard metrics and recent publishing activity
+- Responsive sidebar and mobile layout
+- Facebook OAuth, managed Page list and disconnect
+- Multi-Page selection
+- Text, photo and video Page publishing
+- Drafts, schedule queue, cancel, edit scheduled drafts and retry failed posts
+- Persistent SQLite database and server-side scheduler
+- Media library with type/size checks
+- Encrypted-at-rest Page access tokens
+- Session authentication, CSRF protection for mutating API calls, rate limiting, Helmet headers and input validation
+
+## Notes / production deployment
+- Scheduler runs in the Node server process; keep the process running. For multi-instance production, move scheduling to a dedicated worker/queue and use PostgreSQL.
+- Local upload storage is for development. Use private object storage and malware scanning for public production.
+- Set `NODE_ENV=production`, HTTPS, a strong unique `SESSION_SECRET`, a 64-hex-character `TOKEN_ENCRYPTION_KEY`, and secure reverse-proxy cookie settings before deployment.
+- Back up `server/data/app.sqlite` and the upload directory.
+- Instagram, TikTok, YouTube, LinkedIn, X, Messages, and Analytics deep integrations are not implemented in this release. The UI labels these as unavailable rather than pretending to connect.
+- Scheduled jobs are sent to Meta at their due time by this server scheduler. Meta API availability and account eligibility still apply.
+
+## API overview
+- `POST /api/auth/login`, `POST /api/auth/logout`, `GET /api/auth/me`
+- `GET /api/auth/facebook`, `GET /api/auth/facebook/callback`
+- `GET /api/pages`, `DELETE /api/pages/:id`
+- `GET/POST /api/posts`, `PATCH/DELETE /api/posts/:id`, `POST /api/posts/:id/retry`
+- `GET/POST /api/media`, `DELETE /api/media/:id`
+- `GET /api/dashboard`

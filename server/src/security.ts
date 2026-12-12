@@ -1,0 +1,7 @@
+import crypto from "node:crypto";import bcrypt from "bcryptjs";import type{Request,Response,NextFunction}from"express";
+const key=()=>{let k=process.env.TOKEN_ENCRYPTION_KEY||"";if(!/^[0-9a-f]{64}$/i.test(k))throw Error("TOKEN_ENCRYPTION_KEY must be 64 hex characters.");return Buffer.from(k,"hex")};
+export function encrypt(s:string){const iv=crypto.randomBytes(12),c=crypto.createCipheriv("aes-256-gcm",key(),iv),data=Buffer.concat([c.update(s,"utf8"),c.final()]);return [iv.toString("hex"),c.getAuthTag().toString("hex"),data.toString("hex")].join(":")}
+export function decrypt(s:string){const[iv,tag,data]=s.split(":"),d=crypto.createDecipheriv("aes-256-gcm",key(),Buffer.from(iv,"hex"));d.setAuthTag(Buffer.from(tag,"hex"));return Buffer.concat([d.update(Buffer.from(data,"hex")),d.final()]).toString()}
+export async function passwordHash(s:string){return bcrypt.hash(s,12)}export async function passwordOk(s:string,h:string){return bcrypt.compare(s,h)}
+export function requireAuth(req:Request,res:Response,next:NextFunction){if((req.session as any).user)return next();res.status(401).json({error:"Authentication required"});}
+export function csrf(req:Request,res:Response,next:NextFunction){if(["GET","HEAD","OPTIONS"].includes(req.method))return next();const origin=req.get("origin");const allowed=[process.env.APP_URL,process.env.CLIENT_URL].filter(Boolean);if(origin&&!allowed.includes(origin)){return res.status(403).json({error:"Origin check failed"});}next();}

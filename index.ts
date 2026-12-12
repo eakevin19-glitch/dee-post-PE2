@@ -1,100 +1,26 @@
-import express from 'express';
-import cors from 'cors';
-import helmet from 'helmet';
-import session from 'express-session';
-import rateLimit from 'express-rate-limit';
-import fs from 'fs';
-import path from 'path';
-import { config } from './config';
-import { initDatabase } from './db/database';
-import { startSchedulerWorker } from './services/schedulerService';
-import authRoutes from './routes/authRoutes';
-import oauthRoutes from './routes/oauthRoutes';
-import mediaRoutes from './routes/mediaRoutes';
-import postsRoutes from './routes/postsRoutes';
-
-async function bootstrap() {
-  await initDatabase();
-
-  if (!fs.existsSync(config.uploadDir)) {
-    fs.mkdirSync(config.uploadDir, { recursive: true });
-  }
-
-  const app = express();
-
-  app.use(
-    helmet({
-      crossOriginResourcePolicy: { policy: 'cross-origin' },
-    })
-  );
-
-  app.use(
-    cors({
-      origin: config.clientUrl,
-      credentials: true,
-    })
-  );
-
-  app.use(express.json({ limit: '2mb' }));
-  app.use(express.urlencoded({ extended: true }));
-
-  app.use(
-    session({
-      name: 'kevin.sid',
-      secret: config.sessionSecret,
-      resave: false,
-      saveUninitialized: false,
-      cookie: {
-        httpOnly: true,
-        sameSite: 'lax',
-        secure: config.nodeEnv === 'production',
-        maxAge: 7 * 24 * 60 * 60 * 1000, // 7 days
-      },
-    })
-  );
-
-  const apiLimiter = rateLimit({
-    windowMs: 15 * 60 * 1000,
-    max: 400,
-    standardHeaders: true,
-    legacyHeaders: false,
-  });
-
-  app.use('/api', apiLimiter);
-
-  // Serve uploaded media files
-  app.use('/uploads', express.static(config.uploadDir));
-
-  // Health check
-  app.get('/api/health', (_req, res) => {
-    res.json({ status: 'ok', service: 'KEVIN OFFICIAL – SOCIAL MEDIA SCHEDULER PRO', time: new Date().toISOString() });
-  });
-
-  // Mount routes
-  app.use('/api/auth', authRoutes);
-  app.use('/api', oauthRoutes);
-  app.use('/api/media', mediaRoutes);
-  app.use('/api', postsRoutes);
-
-  // Serve built React frontend in production
-  const clientDist = path.resolve(__dirname, '../../client/dist');
-  if (fs.existsSync(clientDist)) {
-    app.use(express.static(clientDist));
-    app.get('*', (_req, res) => {
-      res.sendFile(path.join(clientDist, 'index.html'));
-    });
-  }
-
-  app.listen(config.port, () => {
-    console.log(`====================================================================`);
-    console.log(` KEVIN OFFICIAL – SOCIAL MEDIA SCHEDULER PRO`);
-    console.log(` API Server listening on http://localhost:${config.port}`);
-    console.log(`====================================================================`);
-    startSchedulerWorker(15000);
-  });
-}
-
-bootstrap().catch((err) => {
-  console.error('Fatal server startup error:', err);
-  process.exit(1);
-});
+import "dotenv/config";import express from"express";import session from"express-session";import SQLiteStoreFactory from"connect-sqlite3";import helmet from"helmet";import rateLimit from"express-rate-limit";import multer from"multer";import path from"node:path";import fs from"node:fs";import crypto from"node:crypto";import axios from"axios";import{z}from"zod";import{db}from"./db.js";import{csrf,encrypt,passwordHash,passwordOk,requireAuth}from"./security.js";import{exchangeCode,fetchPages,oauthUrl,publishPage}from"./meta.js";
+const app=express(),port=Number(process.env.PORT||5000),SQLiteStore=SQLiteStoreFactory(session),uploadDir=path.resolve(process.env.UPLOAD_DIR||"./uploads");fs.mkdirSync(uploadDir,{recursive:true});app.set("trust proxy",1);app.use(helmet({contentSecurityPolicy:false,crossOriginResourcePolicy:{policy:"cross-origin"}}));app.use(express.json({limit:"2mb"}));app.use(rateLimit({windowMs:15*60*1000,limit:300}));app.use(session({store:new SQLiteStore({db:"sessions.sqlite",dir:path.resolve("server/data")}),secret:process.env.SESSION_SECRET||"development-only-change-me",resave:false,saveUninitialized:false,cookie:{httpOnly:true,sameSite:"lax",secure:process.env.NODE_ENV==="production",maxAge:8*60*60*1000}}));app.use("/api",csrf);
+const storage=multer.diskStorage({destination:uploadDir,filename:(_r,f,cb)=>cb(null,crypto.randomUUID()+path.extname(f.originalname).toLowerCase())});const maxMb=Number(process.env.MAX_UPLOAD_MB||500);const up=multer({storage,limits:{fileSize:maxMb*1024*1024},fileFilter:(_r,f,cb)=>cb(null,/^(image\/(jpeg|png|webp|gif)|video\/(mp4|quicktime|webm))$/.test(f.mimetype))});
+const now=()=>new Date().toISOString(),id=()=>crypto.randomUUID();const getPost=(pid:string)=>db.prepare("SELECT * FROM posts WHERE id=?").get(pid) as any;
+async function sendPost(p:any){let ids=JSON.parse(p.page_ids) as string[],m=p.media_id?db.prepare("SELECT * FROM media WHERE id=?").get(p.media_id) as any:null,results:any[]=[];for(const pageId of ids){try{const r=await publishPage(pageId,[p.title,p.caption].filter(Boolean).join("\\n\\n"),m?path.join(uploadDir,m.stored_name):undefined,m?.mime);if(!r?.id)throw Error("Meta response did not contain a publication ID.");results.push({pageId,ok:true,postId:r.id})}catch(e:any){results.push({pageId,ok:false,error:e.response?.data?.error?.message||e.message||"Meta API error"})}}const status=results.every(x=>x.ok)?"published":results.some(x=>x.ok)?"partial":"failed";db.prepare("UPDATE posts SET status=?,results=?,error=?,updated_at=? WHERE id=?").run(status,JSON.stringify(results),results.filter(x=>!x.ok).map(x=>x.error).join("; ")||null,now(),p.id)}
+async function scheduler(){const due=db.prepare("SELECT * FROM posts WHERE status='scheduled' AND schedule_at<=?").all(now()) as any[];for(const p of due){db.prepare("UPDATE posts SET status='publishing',updated_at=? WHERE id=? AND status='scheduled'").run(now(),p.id);await sendPost(p)}}
+setInterval(()=>scheduler().catch(console.error),5000);
+app.post("/api/auth/login",async(req,res)=>{const schema=z.object({username:z.string().min(1),password:z.string().min(1)}),v=schema.safeParse(req.body);if(!v.success)return res.status(400).json({error:"Enter username and password."});const username=process.env.ADMIN_USERNAME||"deeden",pass=process.env.ADMIN_PASSWORD||"";if(!pass)return res.status(500).json({error:"Set ADMIN_PASSWORD in .env first."});const hash=await passwordHash(pass);if(v.data.username!==username||!(await passwordOk(v.data.password,hash)))return res.status(401).json({error:"Incorrect username or password."});req.session.regenerate(err=>{if(err)return res.status(500).json({error:"Could not create session"});(req.session as any).user=username;res.json({ok:true,username})})});
+app.post("/api/auth/logout",requireAuth,(req,res)=>req.session.destroy(()=>res.json({ok:true})));app.get("/api/auth/me",(req,res)=>res.json({authenticated:!!(req.session as any).user,username:(req.session as any).user||null}));
+app.get("/api/auth/facebook",requireAuth,(req,res)=>{if(!process.env.META_APP_ID||!process.env.META_APP_SECRET)return res.status(400).send("Configure Meta App ID and Secret in .env.");const state=crypto.randomBytes(32).toString("hex");(req.session as any).oauthState=state;res.redirect(oauthUrl(state))});
+app.get("/api/auth/facebook/callback",requireAuth,async(req,res)=>{try{const state=String(req.query.state||"");if(!state||state!==(req.session as any).oauthState)throw Error("OAuth state validation failed.");delete (req.session as any).oauthState;if(typeof req.query.code!=="string")throw Error("Meta did not return an authorization code.");const userToken=await exchangeCode(req.query.code),pages=await fetchPages(userToken);const save=db.prepare("INSERT INTO pages(id,name,token_enc,created_at) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,token_enc=excluded.token_enc");for(const p of pages)save.run(p.id,p.name,encrypt(p.access_token),now());res.redirect(`${process.env.CLIENT_URL||"http://localhost:5173"}/?facebook=connected`)}catch(e:any){res.status(400).send(`Facebook connection failed: ${e.response?.data?.error?.message||e.message}`)}});
+app.get("/api/pages",requireAuth,(_req,res)=>res.json(db.prepare("SELECT id,name FROM pages ORDER BY name").all()));
+app.delete("/api/pages/:id",requireAuth,(req,res)=>{db.prepare("DELETE FROM pages WHERE id=?").run(req.params.id);res.json({ok:true})});
+app.get("/api/posts",requireAuth,(_req,res)=>{const rows=db.prepare("SELECT * FROM posts ORDER BY created_at DESC").all() as any[];res.json(rows.map(p=>({...p,pageIds:JSON.parse(p.page_ids),results:JSON.parse(p.results)})))});
+const postSchema=z.object({title:z.string().max(100).default(""),caption:z.string().max(63206).default(""),pageIds:z.array(z.string()).default([]),mediaId:z.string().nullable().optional(),status:z.enum(["draft","scheduled","queued"]).default("draft"),scheduleAt:z.string().datetime().nullable().optional()});
+app.post("/api/posts",requireAuth,async(req,res)=>{const v=postSchema.safeParse(req.body);if(!v.success)return res.status(400).json({error:v.error.issues[0]?.message||"Invalid post"});const d=v.data;if(!d.caption.trim()&&!d.title.trim()&&!d.mediaId)return res.status(400).json({error:"Add text or media."});if(d.status!=="draft"&&!d.pageIds.length)return res.status(400).json({error:"Select at least one Facebook Page."});for(const pid of d.pageIds)if(!db.prepare("SELECT id FROM pages WHERE id=?").get(pid))return res.status(400).json({error:"A selected Page is not connected."});if(d.status==="scheduled"&&(!d.scheduleAt||Date.parse(d.scheduleAt)<=Date.now()))return res.status(400).json({error:"Choose a future schedule date."});const pid=id(),t=now();db.prepare("INSERT INTO posts(id,title,caption,status,schedule_at,page_ids,media_id,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)").run(pid,d.title,d.caption,d.status,d.scheduleAt||null,JSON.stringify(d.pageIds),d.mediaId||null,t,t);if(d.status==="queued"){const p=getPost(pid);await sendPost(p)}res.json(getPost(pid))});
+app.patch("/api/posts/:id",requireAuth,(req,res)=>{const p=getPost(req.params.id);if(!p)return res.status(404).json({error:"Post not found"});if(!["draft","scheduled"].includes(p.status))return res.status(409).json({error:"Only drafts and scheduled posts can be edited."});const v=postSchema.safeParse(req.body);if(!v.success)return res.status(400).json({error:"Invalid post data"});const d=v.data;if(d.status==="scheduled"&&(!d.scheduleAt||Date.parse(d.scheduleAt)<=Date.now()))return res.status(400).json({error:"Schedule must be in the future."});db.prepare("UPDATE posts SET title=?,caption=?,status=?,schedule_at=?,page_ids=?,media_id=?,updated_at=? WHERE id=?").run(d.title,d.caption,d.status,d.scheduleAt||null,JSON.stringify(d.pageIds),d.mediaId||null,now(),p.id);res.json(getPost(p.id))});
+app.delete("/api/posts/:id",requireAuth,(req,res)=>{const p=getPost(req.params.id);if(!p)return res.status(404).json({error:"Post not found"});if(p.status==="publishing"||p.status==="published")return res.status(409).json({error:"A publishing or published post cannot be cancelled here."});db.prepare("DELETE FROM posts WHERE id=?").run(p.id);res.json({ok:true})});
+app.post("/api/posts/:id/retry",requireAuth,async(req,res)=>{const p=getPost(req.params.id);if(!p)return res.status(404).json({error:"Post not found"});if(!["failed","partial"].includes(p.status))return res.status(409).json({error:"Only failed or partially published posts can be retried."});db.prepare("UPDATE posts SET status='publishing',updated_at=? WHERE id=?").run(now(),p.id);await sendPost(p);res.json(getPost(p.id))});
+app.get("/api/media",requireAuth,(_req,res)=>res.json((db.prepare("SELECT * FROM media ORDER BY created_at DESC").all() as any[]).map(m=>({...m,url:`/uploads/${m.stored_name}`}))));
+app.post("/api/media",requireAuth,up.single("file"),(req,res)=>{if(!req.file)return res.status(400).json({error:"Choose a supported image or video file."});const mid=id();db.prepare("INSERT INTO media(id,name,stored_name,mime,size,created_at) VALUES(?,?,?,?,?,?)").run(mid,req.file.originalname,req.file.filename,req.file.mimetype,req.file.size,now());res.json({id:mid,name:req.file.originalname,mime:req.file.mimetype,size:req.file.size,url:`/uploads/${req.file.filename}`})});
+app.delete("/api/media/:id",requireAuth,(req,res)=>{const m=db.prepare("SELECT * FROM media WHERE id=?").get(req.params.id) as any;if(!m)return res.status(404).json({error:"Media not found"});try{fs.unlinkSync(path.join(uploadDir,m.stored_name))}catch{}db.prepare("DELETE FROM media WHERE id=?").run(m.id);res.json({ok:true})});
+app.get("/api/dashboard",requireAuth,(_req,res)=>{const count=(s:string)=>((db.prepare("SELECT COUNT(*) n FROM posts WHERE status=?").get(s) as any).n);res.json({pages:(db.prepare("SELECT COUNT(*) n FROM pages").get() as any).n,published:count("published"),scheduled:count("scheduled"),drafts:count("draft"),failed:count("failed")+count("partial")})});
+app.use("/uploads",requireAuth,express.static(uploadDir,{dotfiles:"deny",index:false}));const clientDist=path.resolve("client/dist");if(fs.existsSync(clientDist)){app.use(express.static(clientDist));app.get("*",(req,res)=>res.sendFile(path.join(clientDist,"index.html")))}
+app.use((err:any,_req:express.Request,res:express.Response,_next:express.NextFunction)=>{console.error(err);res.status(err.code==="LIMIT_FILE_SIZE"?413:500).json({error:err.code==="LIMIT_FILE_SIZE"?`File exceeds ${maxMb} MB limit.`:err.message||"Internal server error"})});
+app.listen(port,()=>console.log(`KEVIN OFFICIAL Social Pro API listening on http://localhost:${port}`));
